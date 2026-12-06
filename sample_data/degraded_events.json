@@ -1,0 +1,36 @@
+{
+  "degraded_cases": [
+    {
+      "case_id": "DEG-HALF-OPEN-BOUNDARY",
+      "trap": "",
+      "intervals": [[60, 120], [120, 180], [200, 200], [300, 240]],
+      "expected_merged_minutes": 120
+    },
+    {
+      "case_id": "DEG-OVERLAPPING-EFFECTIVE",
+      "trap": "",
+      "effective_windows": [
+        {"eff_id": "E1", "start": 0, "end": 480, "version": 1},
+        {"eff_id": "E2", "start": 420, "end": 960, "version": 2}
+      ]
+    },
+    {
+      "case_id": "DEG-EXTREME-SCORE-LSE",
+      "trap": "",
+      "logits": [500.0, 499.0, -500.0, 0.0]
+    },
+    {
+      "case_id": "DEG-SCALE-INVARIANCE-IPS",
+      "trap": "",
+      "scale_factor": 100.0
+    },
+    {
+      "case_id": "DEG-EMPTY-POSITIVES",
+      "trap": "",
+      "eval_queries": [
+        {"query_id": "E1", "predicted": ["RIG-LCMS-01"], "positives": []},
+        {"query_id": "E2", "predicted": ["RIG-LCMS-02", "RIG-LCMS-01"], "positives": ["RIG-LCMS-02"]}
+      ]
+    }
+  ]
+}

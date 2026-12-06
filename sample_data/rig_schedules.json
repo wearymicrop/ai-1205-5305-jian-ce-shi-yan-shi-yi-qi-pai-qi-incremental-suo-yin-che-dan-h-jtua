@@ -1,0 +1,101 @@
+{
+  "rigs": [
+    {
+      "rig_id": "RIG-LCMS-01",
+      "shard_id": "CHEM-LCMS",
+      "certs": ["CNAS-PEST-01", "CNAS-MYCO-02", "CMA-ADD-05"],
+      "effective_windows": [
+        {"eff_id": "EFF-1", "start": 0, "end": 720, "version": 1},
+        {"eff_id": "EFF-2", "start": 720, "end": 1440, "version": 1}
+      ],
+      "free_intervals": [
+        {"start": 60, "end": 240},
+        {"start": 240, "end": 420},
+        {"start": 480, "end": 720}
+      ],
+      "pass_log_odds": 2.4,
+      "exposure_rank": 1
+    },
+    {
+      "rig_id": "RIG-LCMS-02",
+      "shard_id": "CHEM-LCMS",
+      "certs": ["CNAS-PEST-01", "CMA-ADD-05"],
+      "effective_windows": [
+        {"eff_id": "EFF-1", "start": 0, "end": 1440, "version": 1}
+      ],
+      "free_intervals": [
+        {"start": 120, "end": 540},
+        {"start": 600, "end": 900}
+      ],
+      "pass_log_odds": 2.9,
+      "exposure_rank": 8
+    },
+    {
+      "rig_id": "RIG-ICP-01",
+      "shard_id": "METAL-ICP",
+      "certs": ["CNAS-HEAVY-01", "CMA-ROHS-03"],
+      "effective_windows": [
+        {"eff_id": "EFF-1", "start": 0, "end": 1440, "version": 1}
+      ],
+      "free_intervals": [
+        {"start": 180, "end": 480},
+        {"start": 540, "end": 840}
+      ],
+      "pass_log_odds": 2.1,
+      "exposure_rank": 2
+    },
+    {
+      "rig_id": "RIG-PCR-01",
+      "shard_id": "MICRO-PCR",
+      "certs": ["CNAS-BIO-09", "CMA-PATH-02"],
+      "effective_windows": [
+        {"eff_id": "EFF-1", "start": 0, "end": 1440, "version": 1}
+      ],
+      "free_intervals": [
+        {"start": 90, "end": 390}
+      ],
+      "pass_log_odds": 1.8,
+      "exposure_rank": 4
+    }
+  ],
+  "initial_bookings": [
+    {
+      "booking_id": "BK-1001",
+      "rig_id": "RIG-LCMS-01",
+      "shard_id": "CHEM-LCMS",
+      "assay_code": "CNAS-PEST-01",
+      "start": 420,
+      "end": 480,
+      "status": "ACTIVE",
+      "ttl_minutes": 180
+    },
+    {
+      "booking_id": "BK-1002",
+      "rig_id": "RIG-LCMS-02",
+      "shard_id": "CHEM-LCMS",
+      "assay_code": "CNAS-PEST-01",
+      "start": 540,
+      "end": 600,
+      "status": "ACTIVE",
+      "ttl_minutes": 180
+    }
+  ],
+  "sample_requests": [
+    {
+      "request_id": "REQ-LCMS-A",
+      "shard_id": "CHEM-LCMS",
+      "required_certs": ["CNAS-PEST-01"],
+      "window_start": 120,
+      "window_end": 360,
+      "duration_minutes": 60
+    },
+    {
+      "request_id": "REQ-ICP-B",
+      "shard_id": "METAL-ICP",
+      "required_certs": ["CNAS-HEAVY-01", "CMA-ROHS-03"],
+      "window_start": 180,
+      "window_end": 480,
+      "duration_minutes": 90
+    }
+  ]
+}

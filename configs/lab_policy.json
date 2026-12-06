@@ -1,0 +1,38 @@
+{
+  "schema_version": "lab-rig-idx-2026.12",
+  "calendar_ingest": {
+    "min_slot_minutes": 15,
+    "horizon_minutes": 1440,
+    "reject_inverted_intervals": true
+  },
+  "shard_index": {
+    "shards": ["CHEM-LCMS", "METAL-ICP", "MICRO-PCR"],
+    "rrf_k": 60
+  },
+  "drift_rollback": {
+    "drift_sigma_threshold": 2.5,
+    "quarantine_buffer_minutes": 30
+  },
+  "reaper": {
+    "default_ttl_minutes": 45
+  },
+  "slot_planner": {
+    "prior_means": {
+      "cert_fit": 50.0,
+      "turnaround_proximity": 0.5,
+      "pass_log_odds": 1.2
+    },
+    "prior_stds": {
+      "cert_fit": 18.0,
+      "turnaround_proximity": 0.25,
+      "pass_log_odds": 0.8
+    },
+    "channel_weights": {
+      "rrf": 0.45,
+      "z_calibrated": 0.35,
+      "ips_adjusted": 0.20
+    },
+    "ips_power": 0.65,
+    "logit_bound": 500.0
+  }
+}

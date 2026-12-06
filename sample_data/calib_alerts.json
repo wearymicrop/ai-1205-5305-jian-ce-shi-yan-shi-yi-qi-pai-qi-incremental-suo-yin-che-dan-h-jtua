@@ -1,0 +1,27 @@
+{
+  "alerts": [
+    {
+      "alert_id": "CAL-DRIFT-2026-01",
+      "rig_id": "RIG-LCMS-01",
+      "shard_id": "CHEM-LCMS",
+      "drift_sigma": 3.8,
+      "check_standard_passed": false,
+      "drift_since": 360,
+      "downtime_end": 720,
+      "reason": "内标回收率漂移超 3.8 sigma，触发计量停机与已排机时撤单回滚"
+    }
+  ],
+  "expired_bookings": [
+    {
+      "booking_id": "BK-EXPIRED-900",
+      "rig_id": "RIG-LCMS-02",
+      "shard_id": "CHEM-LCMS",
+      "assay_code": "CMA-ADD-05",
+      "start": 900,
+      "end": 960,
+      "status": "EXPIRED_HOLD",
+      "elapsed_minutes": 90,
+      "ttl_minutes": 45
+    }
+  ]
+}
