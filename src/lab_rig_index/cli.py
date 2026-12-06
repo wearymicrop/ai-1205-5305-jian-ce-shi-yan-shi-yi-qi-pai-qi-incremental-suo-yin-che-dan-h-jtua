@@ -6,11 +6,14 @@ import argparse
 import json
 import os
 import tempfile
+import threading
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from lab_rig_index.assay_slot_planner import AssayRequest, AssaySlotPlannerService, PlanEvalCase
+from lab_rig_index.assay_slot_planner.batch import STRATEGY_BATCH_OPTIMAL, STRATEGY_URGENT_FIRST
+from lab_rig_index.batch_scheduling import BatchScheduleService
 from lab_rig_index.bench_gen_pointer import BenchGenPointerService, StaleGenerationError
 from lab_rig_index.calib_drift_rollback import CalibDriftRollbackService, CalibrationAlert
 from lab_rig_index.cert_shard_posting import CertShardPostingService
@@ -74,6 +77,18 @@ class LabIndexWorkspace:
         )
         self.snapshot_audit = LabSnapshotAuditService(store=self.store, gen_pointer=self.gen_pointer)
 
+        # Serialises the plan->persist->snapshot critical section per workspace so
+        # concurrent batch/plan commits cannot interleave against the same records.
+        self.schedule_lock = threading.RLock()
+        self.batch_scheduler = BatchScheduleService(
+            store=self.store,
+            gen_pointer=self.gen_pointer,
+            planner=self.slot_planner,
+            calendar_ingest=self.calendar_ingest,
+            audit=self.snapshot_audit,
+            policy=self.policy,
+        )
+
         sched_doc = _load_json_file(self.data_dir / "rig_schedules.json")
         alerts_doc = _load_json_file(self.data_dir / "calib_alerts.json")
         ingest = self.calendar_ingest.ingest_rigs(sched_doc["rigs"])
@@ -103,6 +118,43 @@ class LabIndexWorkspace:
             gen_id=self.gen_pointer.current_gen_id(),
             tombstoned_rigs=tomb_set,
         )
+
+    def schedule_batch(
+        self,
+        requests: list[dict[str, Any]] | list[Any],
+        *,
+        batch_id: str | None = None,
+        strategy: str | None = None,
+        new_gen_id: str | None = None,
+        persist: bool = True,
+        audit_id: str | None = None,
+    ):
+        """Receive a cohort of same-qualification orders at the scheduling entry and
+        run the full batch flow: conflict-free global allocation, WAL booking,
+        remaining machine-hour records, version snapshot, and exact reconciliation.
+
+        The workspace lock makes the whole plan-and-commit critical section atomic
+        against other batch calls served by the same HTTP process; the SQLite overlap
+        guard additionally protects against cross-process/concurrent double booking.
+        """
+        with self.schedule_lock:
+            receipt = self.batch_scheduler.schedule(
+                requests,
+                self.current_records,
+                batch_id=batch_id,
+                strategy=strategy,
+                new_gen_id=new_gen_id,
+                persist=persist,
+                audit_id=audit_id,
+                initial_records=self.initial_records,
+                initial_bookings=self.initial_bookings,
+            )
+            if persist:
+                self.current_records = receipt.updated_records
+            return receipt
+
+    # Alias matching the domain language of the scheduling entry.
+    run_batch_schedule = schedule_batch
 
 
 def execute_demo(db_path: Path, snapshot_dir: Path | None, policy_file: Path | None) -> dict[str, Any]:
@@ -253,6 +305,34 @@ def build_cli_parser() -> argparse.ArgumentParser:
     pl.add_argument("--certs", default="CNAS-PEST-01")
     pl.add_argument("--window", default="120,360")
     pl.add_argument("--duration", type=int, default=60)
+    pl.add_argument(
+        "--input",
+        default=None,
+        help="Optional JSON batch document ({batch_id?, strategy?, requests:[...]}); "
+        "when provided the existing plan entry accepts the whole cohort",
+    )
+
+    bp = sub.add_parser(
+        "batch",
+        aliases=["batch-schedule", "batch-plan"],
+        help="Schedule a cohort of same-qualification orders with global conflict-free "
+        "allocation, WAL booking, snapshot sync, and machine-hour reconciliation",
+    )
+    bp.add_argument(
+        "--input",
+        default=str(_sample_dir() / "batch_requests.json"),
+        help="JSON file containing {batch_id?, strategy?, requests:[...]}",
+    )
+    bp.add_argument("--batch-id", default=None, help="Override batch id")
+    bp.add_argument(
+        "--strategy",
+        choices=[STRATEGY_BATCH_OPTIMAL, STRATEGY_URGENT_FIRST],
+        default=None,
+        help="Allocation strategy (default from policy: BATCH_OPTIMAL)",
+    )
+    bp.add_argument("--new-gen", default=None, help="Target generation id (default auto gen-NNNN)")
+    bp.add_argument("--audit-id", default=None, help="Conservation audit id")
+    bp.add_argument("--dry-run", action="store_true", help="Plan only; do not persist bookings or advance the generation")
 
     rb = sub.add_parser("rollback", help="Trigger calibration drift rollback for a rig")
     rb.add_argument("--rig-id", required=True)
@@ -279,16 +359,42 @@ def main(argv: list[str] | None = None) -> int:
             out = execute_degraded(db_path, snap_dir, policy_file)
         elif args.command == "plan":
             ws = LabIndexWorkspace(db_path=db_path, snapshot_dir=snap_dir, policy_file=policy_file)
-            ws_str, we_str = args.window.split(",", 1)
-            req = AssayRequest(
-                request_id="REQ-CLI",
-                shard_id=args.shard,
-                required_certs=tuple(c.strip().upper() for c in args.certs.split(",") if c.strip()),
-                window_start=int(ws_str),
-                window_end=int(we_str),
-                duration_minutes=args.duration,
+            if args.input:
+                doc = _load_json_file(Path(args.input))
+                requests = doc.get("requests", [])
+                receipt = ws.schedule_batch(
+                    requests,
+                    batch_id=doc.get("batch_id"),
+                    strategy=doc.get("strategy"),
+                    persist=not bool(doc.get("dry_run", False)),
+                )
+                out = receipt.to_json_dict()
+            else:
+                ws_str, we_str = args.window.split(",", 1)
+                req = AssayRequest(
+                    request_id="REQ-CLI",
+                    shard_id=args.shard,
+                    required_certs=tuple(c.strip().upper() for c in args.certs.split(",") if c.strip()),
+                    window_start=int(ws_str),
+                    window_end=int(we_str),
+                    duration_minutes=args.duration,
+                )
+                out = asdict(ws.slot_planner.plan_request(req, ws.current_records))
+        elif args.command in {"batch", "batch-schedule", "batch-plan"}:
+            ws = LabIndexWorkspace(db_path=db_path, snapshot_dir=snap_dir, policy_file=policy_file)
+            doc = _load_json_file(Path(args.input))
+            requests = doc.get("requests", [])
+            if not requests:
+                raise ValueError(f"Batch input {args.input} contains no requests")
+            receipt = ws.schedule_batch(
+                requests,
+                batch_id=args.batch_id or doc.get("batch_id"),
+                strategy=args.strategy or doc.get("strategy"),
+                new_gen_id=args.new_gen,
+                persist=not args.dry_run,
+                audit_id=args.audit_id,
             )
-            out = asdict(ws.slot_planner.plan_request(req, ws.current_records))
+            out = receipt.to_json_dict()
         elif args.command == "rollback":
             ws = LabIndexWorkspace(db_path=db_path, snapshot_dir=snap_dir, policy_file=policy_file)
             cur_gen = ws.gen_pointer.current_gen_id()

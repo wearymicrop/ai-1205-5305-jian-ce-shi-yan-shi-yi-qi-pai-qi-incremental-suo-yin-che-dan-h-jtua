@@ -34,5 +34,10 @@
     },
     "ips_power": 0.65,
     "logit_bound": 500.0
+  },
+  "batch_scheduling": {
+    "default_strategy": "BATCH_OPTIMAL",
+    "max_search_nodes": 200000,
+    "booking_ttl_minutes": 180
   }
 }

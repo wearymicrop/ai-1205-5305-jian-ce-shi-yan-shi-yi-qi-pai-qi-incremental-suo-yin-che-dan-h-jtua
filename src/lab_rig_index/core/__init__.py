@@ -1,6 +1,7 @@
 """Core SQLite WAL and atomic JSON generation snapshot store."""
 
 from lab_rig_index.core.generation_store import (
+    BookingOverlapError,
     GenerationConflictError,
     GenerationSnapshotStore,
     LabIndexError,
@@ -9,6 +10,7 @@ from lab_rig_index.core.generation_store import (
 )
 
 __all__ = [
+    "BookingOverlapError",
     "GenerationConflictError",
     "GenerationSnapshotStore",
     "LabIndexError",

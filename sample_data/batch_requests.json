@@ -1,0 +1,57 @@
+{
+  "batch_id": "BATCH-DEMO-01",
+  "strategy": "BATCH_OPTIMAL",
+  "description": "同一资质 CNAS-PEST-01 的五张检测单从现有排期入口整批接入：前三单挤在早窗，后两单使用午后空闲段；全局分配保证同仪器时段零重叠且整批零拒单。",
+  "requests": [
+    {
+      "request_id": "REQ-BATCH-01-URGENT",
+      "shard_id": "CHEM-LCMS",
+      "required_certs": ["CNAS-PEST-01"],
+      "window_start": 120,
+      "window_end": 240,
+      "duration_minutes": 60,
+      "priority": 10,
+      "urgent": true
+    },
+    {
+      "request_id": "REQ-BATCH-02",
+      "shard_id": "CHEM-LCMS",
+      "required_certs": ["CNAS-PEST-01"],
+      "window_start": 120,
+      "window_end": 240,
+      "duration_minutes": 60,
+      "priority": 0,
+      "urgent": false
+    },
+    {
+      "request_id": "REQ-BATCH-03",
+      "shard_id": "CHEM-LCMS",
+      "required_certs": ["CNAS-PEST-01"],
+      "window_start": 120,
+      "window_end": 240,
+      "duration_minutes": 60,
+      "priority": 0,
+      "urgent": false
+    },
+    {
+      "request_id": "REQ-BATCH-04",
+      "shard_id": "CHEM-LCMS",
+      "required_certs": ["CNAS-PEST-01"],
+      "window_start": 480,
+      "window_end": 720,
+      "duration_minutes": 120,
+      "priority": 5,
+      "urgent": false
+    },
+    {
+      "request_id": "REQ-BATCH-05",
+      "shard_id": "CHEM-LCMS",
+      "required_certs": ["CNAS-PEST-01"],
+      "window_start": 480,
+      "window_end": 720,
+      "duration_minutes": 120,
+      "priority": 0,
+      "urgent": false
+    }
+  ]
+}

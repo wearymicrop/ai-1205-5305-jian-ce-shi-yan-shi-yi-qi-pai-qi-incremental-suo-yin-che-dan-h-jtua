@@ -20,6 +20,7 @@
 | 计量失准撤排回滚清单 | 匹配失准停机半开窗口、撤单并生成不可变回滚清单 | `POST /api/rollback/drift` | `src/lab_rig_index/calib_drift_rollback/contracts.py` `src/lab_rig_index/calib_drift_rollback/drift_revoker.py` `src/lab_rig_index/calib_drift_rollback/service.py` | `tests/test_calib_drift_rollback.py` |
 | 失效与墓碑预约回收器 | 两阶段扫描超期占位与失准墓碑并向健康仪器回收机时 | `POST /api/reaper/sweep` | `src/lab_rig_index/dead_booking_reaper/contracts.py` `src/lab_rig_index/dead_booking_reaper/tombstone_gc.py` `src/lab_rig_index/dead_booking_reaper/service.py` | `tests/test_dead_booking_reaper.py` |
 | 资质槽位多路校准规划 | 融合多路量纲分值、IPS 曝光纠偏、批不变评分与离线评测 | `POST /api/planner/schedule` | `src/lab_rig_index/assay_slot_planner/contracts.py` `src/lab_rig_index/assay_slot_planner/slot_scorer.py` `src/lab_rig_index/assay_slot_planner/service.py` | `tests/test_assay_slot_planner.py` |
+| 同资质整批排期与落账对账 | 全档期召回、整批零拒单最优分配 / 急单优先策略、同仪器零重叠、WAL 预约 + 剩余机时快照同步与批次对账 | `POST /api/planner/batch`（`/api/planner/schedule` 接收 `requests` 数组；CLI `batch` / `plan --input`） | `src/lab_rig_index/assay_slot_planner/batch.py` `src/lab_rig_index/batch_scheduling/service.py` `src/lab_rig_index/core/generation_store.py` | `tests/test_batch_scheduling.py` |
 | 机时守恒与快照对账 | 核验初始、可用、已排与隔离机时守恒及指针快照哈希 | `GET /api/audit/conservation` | `src/lab_rig_index/lab_snapshot_audit/contracts.py` `src/lab_rig_index/lab_snapshot_audit/conservation_verifier.py` `src/lab_rig_index/lab_snapshot_audit/service.py` | `tests/test_lab_snapshot_audit.py` |
 
 ## 3. 边界条件与可靠性设计
@@ -36,6 +37,9 @@
 | 多路异构分数融合与位置纠偏 | 资质分 `0..100` 与交期分 `0..1` 直接相加及尾部暴露偏置；直觉处理易导致：高量纲通道垄断排序且尾部高质仪器被压制 | 采用分位秩融合 `RRF` + 并列平均秩 + `IPS` 逆倾向加权纠偏 | `src/lab_rig_index/assay_slot_planner/slot_scorer.py:68` | `tests/test_assay_slot_planner.py::TestAssaySlotPlanner::test_channel_scale_invariance_and_ips_tail_lift` |
 | 单条与拼批推理结果一致性 | 单条请求（`batch=1`）与含补齐无效槽位批请求（`batch=8`）评分不一致；直觉处理易导致：混批统计污染或补齐槽参与归约 | 严格按请求独立传播 `is_valid` 掩码，批评分误差 `<1e-6` | `src/lab_rig_index/assay_slot_planner/service.py:133` | `tests/test_assay_slot_planner.py::TestAssaySlotPlanner::test_batch_invariance_single_vs_heterogeneous_padded_batch` |
 | 版本与参数变更缓存自动失效 | 世代切换或配置哈希变更后仍命中旧分片缓存或血缘成环；直觉处理易导致：继续返回已停机仪器或血缘递归死循环 | 查询缓存键绑定 `(gen_id, policy_hash)` 并在提交前校验血缘无环 | `src/lab_rig_index/cert_shard_posting/service.py:80` | `tests/test_cert_shard_posting.py::TestCertShardPosting::test_tombstone_excludes_rig_and_invalidates_cache` |
+| 同资质整批挤首窗与后续空档浪费 | 多张同资质单各自取 `windows[0]` 首档，全部挤进一台仪器首个档期，后续够用空闲段闲置；撞车时急单占早窗虽快，却可能整批有人被拒 | 全量召回每台仪器全部够用半开段与分钟级可行起点；`BATCH_OPTIMAL` DFS 先最大化接受数再最大化融合分（可让出最优排位换整批零拒单），`URGENT_FIRST` 按优先级让急单先选早窗 | `src/lab_rig_index/assay_slot_planner/batch.py` | `tests/test_batch_scheduling.py::TestBatchAllocation::test_optimal_batch_uses_later_segment_for_second_order_zero_rejection` |
+| 同批/并发一机双订超卖 | 批内或多线程并发把两张预约落到同一仪器相交时段；只做内存校验会被并发提交绕过 | 分配结果半开互斥校验；`commit_batch_bookings` 单事务 `BEGIN IMMEDIATE` 内对既有 ACTIVE/HOLD 与同批行做相交守卫，冲突 `BOOKING_OVERLAP` 整批回滚；工作区 `RLock` 串行化同进程批次，HTTP 路由映射 409 | `src/lab_rig_index/core/generation_store.py` | `tests/test_batch_scheduling.py::TestBatchPersistenceReconciliation::test_concurrent_batch_calls_never_overbook_same_rig` |
+| 排期落账后机时与快照不同步 | 预约写库但空闲机时/世代快照未更新，批次对账出现分钟差 | 预约入 WAL 后用区间减法重建 `free_intervals`/`total_free_minutes`，CAS 推进世代并原子写 `free_minutes_by_rig`；`BatchReconciliation` 逐仪器核对 `free_before-booked==free_after` 与 WAL 落账，并联动守恒审计 | `src/lab_rig_index/batch_scheduling/service.py` | `tests/test_batch_scheduling.py::TestBatchPersistenceReconciliation::test_persisted_batch_syncs_bookings_records_snapshot_and_reconciles` |
 
 ## 4. 核心不变式与一致性约束
 

@@ -34,6 +34,15 @@ class GenerationConflictError(LabIndexError):
         self.actual_gen_id = actual_gen_id
 
 
+class BookingOverlapError(LabIndexError):
+    """Raised when a booking would double-book a rig over an existing or same-batch interval."""
+
+    def __init__(self, booking_id: str, rig_id: str, detail: str) -> None:
+        super().__init__("BOOKING_OVERLAP", detail)
+        self.booking_id = booking_id
+        self.rig_id = rig_id
+
+
 def iso_utc_stamp() -> str:
     """Return current UTC timestamp in compact ISO-8601 format."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -312,6 +321,97 @@ class GenerationSnapshotStore:
             except Exception:
                 conn.execute("ROLLBACK;")
                 raise
+
+    def commit_batch_bookings(self, bookings: list[dict[str, Any]], gen_id: str) -> list[str]:
+        """Atomically persist a scheduled batch with a same-rig overlap guard.
+
+        Inside one ``BEGIN IMMEDIATE`` WAL transaction every new booking is checked
+        against (a) already persisted ACTIVE/HOLD bookings on the same rig and (b)
+        earlier rows of the same batch.  Any half-open overlap raises
+        :class:`BookingOverlapError` and the whole batch rolls back -- the database
+        level guarantee against one-machine double-booking under concurrency.
+        Booking ids that already exist (e.g. idempotent batch resubmission) are
+        treated as self-replacement and excluded from the overlap check.
+        """
+        now = iso_utc_stamp()
+        ids: list[str] = []
+        with self.wal_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            try:
+                rig_ids = sorted({str(b["rig_id"]) for b in bookings})
+                existing_rows: list[sqlite3.Row] = []
+                if rig_ids:
+                    placeholders = ",".join("?" for _ in rig_ids)
+                    existing_rows = conn.execute(
+                        f"""
+                        SELECT booking_id, rig_id, start_min, end_min, status
+                        FROM rig_bookings
+                        WHERE rig_id IN ({placeholders})
+                          AND status IN ('ACTIVE', 'HOLD')
+                        """,
+                        rig_ids,
+                    ).fetchall()
+
+                batch_seen: list[tuple[str, str, int, int]] = []
+                for b in bookings:
+                    bid = str(b["booking_id"])
+                    rid = str(b["rig_id"])
+                    start = int(b["start"])
+                    end = int(b["end"])
+                    if end <= start:
+                        raise LabIndexError(
+                            "INVERTED_OR_ZERO_INTERVAL",
+                            f"Booking {bid} on {rid} has inverted/zero interval [{start},{end})",
+                        )
+
+                    for row in existing_rows:
+                        if str(row["booking_id"]) == bid or str(row["rig_id"]) != rid:
+                            continue
+                        ex_s, ex_e = int(row["start_min"]), int(row["end_min"])
+                        if max(start, ex_s) < min(end, ex_e):
+                            raise BookingOverlapError(
+                                bid,
+                                rid,
+                                f"Booking {bid}[{start},{end}) overlaps persisted "
+                                f"{row['booking_id']}[{ex_s},{ex_e}) on {rid}",
+                            )
+                    for prev_bid, prev_rid, prev_s, prev_e in batch_seen:
+                        if prev_rid == rid and max(start, prev_s) < min(end, prev_e):
+                            raise BookingOverlapError(
+                                bid,
+                                rid,
+                                f"Batch booking {bid}[{start},{end}) overlaps same-batch "
+                                f"{prev_bid}[{prev_s},{prev_e}) on {rid}",
+                            )
+
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO rig_bookings
+                        (booking_id, rig_id, shard_id, assay_code, start_min, end_min,
+                         status, gen_id, ttl_minutes, elapsed_minutes, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            bid,
+                            rid,
+                            str(b["shard_id"]),
+                            str(b["assay_code"]),
+                            start,
+                            end,
+                            str(b.get("status", "ACTIVE")),
+                            gen_id,
+                            int(b.get("ttl_minutes", 60)),
+                            int(b.get("elapsed_minutes", 0)),
+                            now,
+                        ),
+                    )
+                    batch_seen.append((bid, rid, start, end))
+                    ids.append(bid)
+                conn.execute("COMMIT;")
+            except Exception:
+                conn.execute("ROLLBACK;")
+                raise
+        return ids
 
     def list_bookings(self, rig_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
         """Query persisted booking records."""

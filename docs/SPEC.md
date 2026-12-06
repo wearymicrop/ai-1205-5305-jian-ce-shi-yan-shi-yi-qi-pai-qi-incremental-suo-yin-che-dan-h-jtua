@@ -24,6 +24,12 @@
    - 对每台仪器核验：
      $$T_{\text{total}} = T_{\text{free}} + T_{\text{active\_booked}} + T_{\text{quarantined}} + T_{\text{reaped\_tombstone}}$$
      同时校验 SQLite WAL 世代指针与原子 JSON 快照文件摘要一致。
+7. **同资质整批排期、全程召回与零重叠落账（`assay_slot_planner/batch.py` + `batch_scheduling/`）**：
+   - 现有排期入口（`AssaySlotPlannerService.plan_batch`、CLI `batch` / `plan --input`、`POST /api/planner/batch` 与 `POST /api/planner/schedule` 的 `requests` 数组）接收多张同资质检测单 `BatchOrder`（含 `priority` / `urgent`）。
+   - **全档期召回**：对每单遍历资质位图命中的全部仪器，将其全部归一化半开空闲段先扣除已落账 ACTIVE/HOLD 占用，再与请求时窗求交；每个够用段（时长 ≥ `duration_minutes`）展开为所有整数分钟可行起点。首段被占后必须继续召回并分配后续段，严禁只取 `windows[0]`。
+   - **策略**：`BATCH_OPTIMAL`（默认）先最大化整批接受数（可行时整批零拒单），再最大化校准融合分总和，允许订单让出最优排位改投后续段/其他仪器；`URGENT_FIRST` 按 `(urgent/priority 层级, -priority, window_start, request_id)` 排序，急单优先占用最早高分窗。
+   - **零重叠硬不变量**：同批任意两张预约在同一仪器上的半开区间不得相交（相邻 `[a,b)` 与 `[b,c)` 合法）；分配结果经 `verify_assignments_disjoint` 校验，落库经 `GenerationSnapshotStore.commit_batch_bookings` 在单个 `BEGIN IMMEDIATE` 事务内对既有 ACTIVE/HOLD 行与同批行做相交校验，冲突抛 `BOOKING_OVERLAP` 并整批回滚；工作区 `schedule_lock` 串行化同进程并发，WAL 守卫兜底跨线程/跨进程。
+   - **落账与对账**：批次预约写入 `rig_bookings`（ACTIVE），随后按扣减后的半开区间重建各仪器 `free_intervals` 与 `total_free_minutes`，并以 CAS 推进新世代、原子写入含 `free_minutes_by_rig`（剩余机时）与批次摘要的 JSON 快照；`BatchReconciliation` 逐仪器核验 `free_before - batch_booked == free_after == 快照剩余` 且 WAL 落账分钟数一致，再运行机时守恒审计，`reconciled` 必须与 `conserved`、`pointer_parity_ok` 同时为真。
 
 ## 2. 退化样本原因码表
 
@@ -37,3 +43,6 @@
 | `NO_ELIGIBLE_SLOTS` | `assay_slot_planner` | 满足资质与时窗的可用机时为空 |
 | `EMPTY_POSITIVES` | `assay_slot_planner` | 评测查询无正例标签，跳过除零 |
 | `CONSERVATION_MISMATCH` | `lab_snapshot_audit` | 仪器机时守恒方程或指针快照不一致 |
+| `BOOKING_OVERLAP` | `core.generation_store` / `batch_scheduling` | 同仪器新预约与既有 ACTIVE/HOLD 预约或同批时段半开区间相交（一机双订超卖） |
+| `BATCH_CAPACITY_EXHAUSTED` | `assay_slot_planner.batch` | 整批全局分配后仍无无冲突可行档期，订单被拒 |
+| `BATCH_SEARCH_BUDGET_FALLBACK` | `assay_slot_planner.batch` | 最优 DFS 触及节点预算，回退到始终无冲突的贪心 incumbent |

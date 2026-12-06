@@ -17,7 +17,7 @@ from lab_rig_index.assay_slot_planner import AssayRequest
 from lab_rig_index.bench_gen_pointer import StaleGenerationError
 from lab_rig_index.calib_drift_rollback import CalibrationAlert
 from lab_rig_index.cli import LabIndexWorkspace
-from lab_rig_index.core import LabIndexError
+from lab_rig_index.core import BookingOverlapError, LabIndexError
 
 
 def split_route_segments(raw_url: str) -> tuple[tuple[str, ...], dict[str, list[str]]]:
@@ -34,10 +34,19 @@ ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/generation/switch"},
     {"method": "POST", "path": "/api/shards/query"},
     {"method": "POST", "path": "/api/planner/schedule"},
+    {"method": "POST", "path": "/api/planner/batch"},
+    {"method": "POST", "path": "/api/planner/batch-schedule"},
+    {"method": "POST", "path": "/api/batch/schedule"},
     {"method": "POST", "path": "/api/rollback/drift"},
     {"method": "POST", "path": "/api/reaper/sweep"},
     {"method": "GET", "path": "/api/audit/conservation"},
 ]
+
+BATCH_ROUTE_SEGMENTS: tuple[tuple[str, ...], ...] = (
+    ("api", "planner", "batch"),
+    ("api", "planner", "batch-schedule"),
+    ("api", "batch", "schedule"),
+)
 
 
 def handle_split_route(
@@ -87,6 +96,18 @@ def handle_split_route(
             return HTTPStatus.OK, asdict(res)
 
         if verb == "POST" and segments == ("api", "planner", "schedule"):
+            # The existing scheduling entry also accepts a whole same-qualification
+            # cohort: {"requests": [...], "strategy": ..., "batch_id": ...}.
+            if isinstance(payload.get("requests"), list) and payload["requests"]:
+                receipt = ws.schedule_batch(
+                    payload["requests"],
+                    batch_id=payload.get("batch_id"),
+                    strategy=payload.get("strategy"),
+                    new_gen_id=payload.get("new_gen_id"),
+                    persist=bool(payload.get("persist", True)),
+                    audit_id=payload.get("audit_id"),
+                )
+                return HTTPStatus.OK, receipt.to_json_dict()
             req = AssayRequest(
                 request_id=str(payload.get("request_id", "REQ-HTTP")),
                 shard_id=str(payload["shard_id"]),
@@ -97,6 +118,23 @@ def handle_split_route(
             )
             plan = ws.slot_planner.plan_request(req, ws.current_records)
             return HTTPStatus.OK, asdict(plan)
+
+        if verb == "POST" and segments in BATCH_ROUTE_SEGMENTS:
+            requests = payload.get("requests")
+            if not isinstance(requests, list) or not requests:
+                return HTTPStatus.BAD_REQUEST, {
+                    "code": "INVALID_PAYLOAD",
+                    "error": "Field 'requests' must be a non-empty list of batch orders",
+                }
+            receipt = ws.schedule_batch(
+                requests,
+                batch_id=payload.get("batch_id"),
+                strategy=payload.get("strategy"),
+                new_gen_id=payload.get("new_gen_id"),
+                persist=bool(payload.get("persist", True)),
+                audit_id=payload.get("audit_id"),
+            )
+            return HTTPStatus.OK, receipt.to_json_dict()
 
         if verb == "POST" and segments == ("api", "rollback", "drift"):
             alert = CalibrationAlert(
@@ -136,6 +174,8 @@ def handle_split_route(
         return HTTPStatus.NOT_FOUND, {"code": "ROUTE_NOT_FOUND", "error": f"Unknown path: {raw_url}"}
     except StaleGenerationError as exc:
         return HTTPStatus.CONFLICT, {"code": exc.code, "error": str(exc)}
+    except BookingOverlapError as exc:
+        return HTTPStatus.CONFLICT, {"code": exc.reason_code, "error": exc.detail}
     except LabIndexError as exc:
         return HTTPStatus.BAD_REQUEST, {"code": exc.reason_code, "error": exc.detail}
     except (KeyError, ValueError, TypeError) as exc:
